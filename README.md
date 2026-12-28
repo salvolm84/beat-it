@@ -46,6 +46,10 @@ default) and *Classic*.
      During playback, press **B** to add a beat at the playhead. Undo/redo with Cmd+Z / Cmd+Shift+Z or the arrows in the top bar.
    * Song played to a click? Tick **Constant tempo**.
 4. **Export ▾ ▸ MIDI tempo map…** (Cmd+E). The Export menu in the top bar also holds the other exports.
+   * **Reaper project (song + tempo map)…** creates a project folder with `<name>.RPP` and a copy of the song.
+     The song sits on its own track, and the project's tempo envelope has one point per beat, so the grid matches
+     the recording as soon as you open it. With a pre-count, the song simply starts after the count-in, so no
+     padding is needed. The song's track uses the *Time* timebase, so tempo edits never stretch it.
    * **Metronome audio (WAV)…** (Cmd+Option+E) writes the click alone as a mono 24-bit WAV.
      It has the same sample rate and length as the song, so it lines up when placed at 0:00. It is
      normalised to a 0 dBFS peak. Bar starts are accented if *Accent* is on in the Playback panel.
@@ -64,6 +68,9 @@ default) and *Classic*.
      Don't pad a metronome WAV that was already exported with the pre-count.
 
 ### Importing into Reaper
+
+The quickest way is **Export ▾ ▸ Reaper project…**: open the `.RPP` it writes and you're done. To add the tempo
+map to a project you already have, use the MIDI file instead:
 
 1. New project, then put the audio item at **0:00**. Set the audio track's timebase to *Time*
    (Track ▸ right-click ▸ Track timebase) so the new tempo map doesn't stretch it.
@@ -94,8 +101,15 @@ default) and *Classic*.
   **forwards and backwards**. It then uses dynamic programming to choose, section by section, the beats
   that best fit the onsets with smooth tempo. On test songs with sudden tempo changes this raised
   accuracy (F-measure) from 0.92 to 0.99.
+* In breaks and other sparse, quiet passages there is too little onset evidence to track, and both passes tend to
+  drift (typically fitting one beat too few before the band comes back in). When the tempo before and after such a
+  passage agrees and a whole number of beats at that tempo fills it, while the tracker's count does not, the passage
+  is re-spaced at the steady tempo. That only happens if the new beats also sit on the passage's soft onsets at least
+  as well, so a real ritardando is left alone.
 * BTrack only reports tempos between 80 and 160 BPM. Slow songs are detected automatically when
   every other beat is much weaker, and then halved.
+* If the song ends on a final hit that rings out, the beats the tracker keeps finding in the decay are dropped, so
+  the map ends on the hit. A fade-out keeps its beats.
 * Beats are then **snapped to transients** (high-resolution spectral flux with sub-sample
   interpolation) and smoothed with a local linear fit. Optional cleanups fill in missed beats and
   remove doubled ones.

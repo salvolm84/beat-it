@@ -56,7 +56,7 @@ struct ProcessingOptions
     bool   snapToTransients = true;
     int    smoothing = 2;        ///< half-window in beats for local linear fit (0 = off)
     bool   constantTempo = false;
-    bool   trimSilence = true;   ///< drop beats in leading/trailing silence
+    bool   trimSilence = true;   ///< drop beats in leading/trailing silence and in a final ring-out
     double offsetMs = 0.0;       ///< global offset added to every beat
     bool   halfBeatShift = false;///< move every beat half a beat (tracker locked onto the off-beats)
 };
@@ -100,6 +100,11 @@ struct BeatGrid
     int nearestBeat (double t, double toleranceSeconds) const noexcept;
 
     GridLayout computeLayout() const;
+
+    /** Every beat of the exported grid, from t = 0: the layout's virtual pre-roll
+        beats followed by the detected beats (the first one moved to 0 if the
+        layout snapped it there). Index i is full beat i of layout.barAndBeat(). */
+    std::vector<double> fullBeatTimes (const GridLayout& layout) const;
     std::pair<int, int> barAndBeatOfDetected (int beatIndex, const GridLayout& layout) const;
 
     /** Bar/beat position (bar, beat, fraction 0..1 within the beat) at time t. */

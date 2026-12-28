@@ -38,6 +38,26 @@ public:
                                             const std::vector<double>& backward,
                                             const AnalysisResult& analysis);
 
+    /** Keeps the tempo steady through passages with too little onset
+        evidence to track (breaks, sparse quiet sections, held chords).
+
+        In such a passage the tracker freewheels and often drifts, so the
+        bars around it no longer line up: it fits one beat too few or too many
+        between the strong beats on either side. A run of weak beats between
+        two strong beats is re-spaced evenly when the tempo before and after
+        it agree and a whole number of beats at that tempo fills the run,
+        while the tracker's own count does not. Snapping to transients later
+        pulls the new beats onto any soft onsets inside the passage. */
+    static std::vector<double> bridgeWeakSections (const std::vector<double>& beats, const AnalysisResult& analysis);
+
+    static constexpr double strongFraction     = 1.0;   ///< strong beat (anchor): onset >= this * median beat onset
+    static constexpr double anchorWindow       = 0.06;  ///< onset search window around a tracker beat (s)
+    static constexpr int    maxBridgeBeats     = 32;    ///< longest weak run that is re-spaced
+    static constexpr int    contextIntervals   = 8;     ///< strong-beat intervals measured on each side
+    static constexpr double contextSeconds     = 15.0;  ///< ...within this distance of the run
+    static constexpr double maxContextMismatch = 0.04;  ///< tempo before vs after (log ratio, ~4 %)
+    static constexpr double maxBridgeError     = 0.03;  ///< re-spaced tempo vs context (log ratio, ~3 %)
+
     /** Mono mixdown resampled to 44.1 kHz (libsamplerate). */
     static std::vector<double> prepareMono (const juce::AudioBuffer<float>& audio, double sampleRate);
 };

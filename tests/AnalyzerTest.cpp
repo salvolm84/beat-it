@@ -7,6 +7,7 @@
 
 #include "BeatAnalyzer.h"
 #include "MidiExporter.h"
+#include "ReaperExporter.h"
 #include "TempoMap.h"
 #include "AudioEngine.h"
 #include "AudioPadder.h"
@@ -737,6 +738,221 @@ void testMergeColdStart()
     }
 }
 
+/** Regression: a quiet, sparse break at constant tempo (as at 4'05"-4'11" of a real
+    song: onsets ~10x weaker than the rest of the song). Both tracker passes drift
+    slower there and fit one beat too few between the loud beats on either side; the
+    bridge must restore the steady grid. Control: a real ritardando in a quiet passage,
+    whose soft onsets sit on the tracker's beats, must be left alone. */
+void testBridgeQuietBreak()
+{
+    std::printf ("\n=== bridge: quiet break at constant tempo ===\n");
+
+    for (bool realRitardando : { false, true })
+    {
+        AnalysisResult a;
+        a.durationSeconds = 80.0;
+        a.odfHop = 128.0 / 44100.0;
+        a.odf.assign ((size_t) (80.0 / a.odfHop), 0.02f);
+
+        const double period = 60.0 / 107.7, breakStart = 40.0, breakEnd = 47.0;
+        std::vector<double> truth;
+        for (double t = 0.5; t < 79.0; )
+        {
+            truth.push_back (t);
+            const bool quiet = t > breakStart && t < breakEnd;
+            const auto idx = truth.size();
+            // a few soft onsets in the break, most beats have none
+            const float v = ! quiet ? 1.0f : (realRitardando || idx % 3 == 0) ? 0.12f : 0.0f;
+            if (v > 0.0f)
+                a.odf[(size_t) std::lround (t / a.odfHop)] = v;
+            // the ritardando stretches the break by one beat (12 beats played in the
+            // time of 13), the ambiguous case only the soft onsets can decide
+            t += quiet && realRitardando ? period * 13.0 / 12.0 : period;
+        }
+
+        // tracker: correct outside the break; inside it, evenly spaced between the
+        // loud beats around it, with one beat too few unless the slowdown is real
+        size_t first = 0, last = 0;
+        for (size_t i = 0; i < truth.size(); ++i)
+        {
+            if (truth[i] <= breakStart) first = i;
+            if (truth[i] < breakEnd) last = i + 1;
+        }
+
+        std::vector<double> tracker (truth.begin(), truth.begin() + (long) first + 1);
+        const size_t steps = realRitardando ? last - first : last - first - 1;
+        for (size_t k = 1; k < steps; ++k)
+            tracker.push_back (truth[first] + (truth[last] - truth[first]) * (double) k / (double) steps);
+        tracker.insert (tracker.end(), truth.begin() + (long) last, truth.end());
+
+        const auto bridged = BeatAnalyzer::bridgeWeakSections (tracker, a);
+        const auto sc = score (truth, bridged, 0.07);
+        check (sc.fMeasure > 0.99,
+               juce::String (realRitardando ? "real ritardando kept" : "steady break bridged") + ": "
+               + juce::String ((int) bridged.size()) + " beats (truth " + juce::String ((int) truth.size())
+               + ", tracker " + juce::String ((int) tracker.size()) + "), F=" + juce::String (sc.fMeasure, 3));
+    }
+}
+
+/** Regression: the song ends on a final hit that rings out for several seconds. The
+    tracker keeps reporting beats in the decay; they must be dropped. Control: in a
+    fade-out the beats get weaker gradually and must all be kept. */
+void testRingOutEnding()
+{
+    std::printf ("\n=== ending: final hit ringing out vs fade-out ===\n");
+
+    for (bool fadeOut : { false, true })
+    {
+        AnalysisResult a;
+        a.durationSeconds = 70.0;
+        a.odfHop = 128.0 / 44100.0;
+        a.odfTimeOffset = 0.0;
+        a.odf.assign ((size_t) (70.0 / a.odfHop), 0.02f);
+        a.envHop = 512.0 / 44100.0;
+        a.rmsEnvelope.assign ((size_t) (70.0 / a.envHop), 0.2f);   // the decay stays well above silence
+
+        const double period = 60.0 / 107.7, lastHit = 60.0;
+        std::vector<double> truth;
+        for (double t = lastHit; t > 0.5; t -= period)
+            truth.insert (truth.begin(), t);
+
+        for (double t : truth)
+        {
+            float v = 1.0f;
+            if (fadeOut && t > lastHit - 20.0)
+                v = (float) juce::jmap (t, lastHit - 20.0, lastHit, 1.0, 0.1);   // gradual fade
+            if (! fadeOut && std::abs (t - lastHit) < 1.0e-9)
+                v = 2.7f;                                                   // final hit
+            a.odf[(size_t) std::lround (t / a.odfHop)] = v;
+        }
+
+        // the tracker freewheels on into the ring-out
+        a.rawBeats = truth;
+        std::vector<double> expected = truth;
+        for (int k = 1; k <= 6; ++k)
+        {
+            const double t = lastHit + k * period * (1.0 - 0.01 * k);
+            a.rawBeats.push_back (t);
+            a.odf[(size_t) std::lround (t / a.odfHop)] = 0.15f;   // decay noise
+            if (fadeOut)
+                expected.push_back (t);
+        }
+
+        const auto beats = ops::process (a, {});
+        const auto sc = score (expected, beats, 0.07);
+        check (sc.fMeasure > 0.99 && std::abs (beats.back() - expected.back()) < 0.07,
+               juce::String (fadeOut ? "fade-out keeps its beats" : "ring-out beats dropped") + ": last beat "
+               + juce::String (beats.back(), 3) + " s (expected " + juce::String (expected.back(), 3) + "), F="
+               + juce::String (sc.fMeasure, 3));
+    }
+}
+
+/** REAPER project export: parse the .RPP back, integrate its tempo envelope the way
+    a DAW does, and check that every beat lands on the detected beat; check time
+    signatures (pickup bar), the item position with a pre-count, and the folder copy. */
+void testReaperProject()
+{
+    std::printf ("\n=== REAPER project export ===\n");
+
+    struct ParsedPoint { double time, bpm; int timeSig; };
+    auto parsePoints = [] (const juce::String& rpp)
+    {
+        std::vector<ParsedPoint> pts;
+        bool inTempo = false;
+        for (auto l : juce::StringArray::fromLines (rpp))
+        {
+            l = l.trim();
+            if (l.startsWith ("<TEMPOENVEX")) inTempo = true;
+            else if (inTempo && l == ">") inTempo = false;
+            else if (inTempo && l.startsWith ("PT "))
+            {
+                auto tok = juce::StringArray::fromTokens (l, " ", "\"");
+                pts.push_back ({ tok[1].getDoubleValue(), tok[2].getDoubleValue(), tok.size() > 4 ? tok[4].getIntValue() : 0 });
+            }
+        }
+        return pts;
+    };
+
+    for (int bpb : { 4, 3, 6 })
+        for (int den : { 4, 8 })
+            for (int off : { 0, 1 })
+            {
+                BeatGrid g;
+                g.beatsPerBar = bpb; g.denominator = den; g.downbeatOffset = off;
+                double t = 0.737;
+                for (int i = 0; i < 200; ++i) { g.beats.push_back (t); t += 0.45 + 0.08 * std::sin (i * 0.13); }
+
+                ReaperProjectOptions o;
+                o.trackName = "Song"; o.audioFileName = "song.wav"; o.audioLength = t + 1.0;
+                const auto rpp = ReaperExporter::buildProject (g, o);
+                const auto pts = parsePoints (rpp);
+
+                const auto layout = g.computeLayout();
+                const auto times = g.fullBeatTimes (layout);
+                const double qpb = 4.0 / den;
+
+                // integrate: beat position of each point, and of the final beat
+                bool ok = pts.size() + 1 == times.size();
+                double maxErrMs = 0.0, pos = 0.0;
+                for (size_t k = 0; ok && k < pts.size(); ++k)
+                {
+                    maxErrMs = std::max (maxErrMs, 1000.0 * std::abs (pts[k].time - times[k]));
+                    const double next = k + 1 < pts.size() ? pts[k + 1].time : times.back();
+                    pos += (next - pts[k].time) * pts[k].bpm / 60.0 / qpb;
+                    // where the DAW puts beat k+1, compared with the detected beat
+                    const double beatErr = std::abs (pos - (double) (k + 1)) * 60.0 / pts[k].bpm * qpb;
+                    maxErrMs = std::max (maxErrMs, 1000.0 * beatErr);
+                }
+
+                // time signatures: the first bar (pickup or full), then the real meter on the first downbeat
+                const int firstSig = (layout.pickupBeats > 0 ? layout.pickupBeats : bpb) + den * 65536;
+                bool sigOk = ok && pts[0].timeSig == firstSig;
+                if (sigOk && layout.pickupBeats > 0)
+                {
+                    sigOk = pts[(size_t) layout.pickupBeats].timeSig == bpb + den * 65536;
+                    const int down = g.firstDownbeatIndex() + layout.preRollBeats;
+                    sigOk = sigOk && (down - layout.pickupBeats) % bpb == 0;
+                }
+                int sigCount = 0;
+                for (auto& p : pts) sigCount += p.timeSig != 0 ? 1 : 0;
+                sigOk = sigOk && sigCount == (layout.pickupBeats > 0 ? 2 : 1);
+
+                check (ok && sigOk && maxErrMs < 0.0005,
+                       juce::String (bpb) + "/" + juce::String (den) + " offset " + juce::String (off) + ": "
+                       + juce::String ((int) pts.size()) + " tempo points, pickup " + juce::String (layout.pickupBeats)
+                       + ", max beat error " + juce::String (maxErrMs, 6) + " ms");
+            }
+
+    // whole export: folder, copied audio, pre-count position, MP3 source
+    {
+        auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("beatit-rpp-test");
+        dir.deleteRecursively();
+        dir.createDirectory();
+        const auto song = dir.getChildFile ("My \"Song\".mp3");
+        song.replaceWithText (juce::String::repeatedString ("x", 1000));
+
+        BeatGrid g;
+        for (int i = 0; i < 64; ++i) g.beats.push_back (0.5 + 0.5 * i);
+        const auto pc = ops::computePreCount (g, 4, 44100.0);
+        const auto eg = ops::applyPreCount (g, pc);
+
+        juce::File rppFile;
+        const auto folder = dir.getChildFile ("Out").getChildFile ("Project");
+        const auto r = ReaperExporter::exportProject (eg, pc, song, 33.0, folder, "Project", rppFile);
+        const auto text = rppFile.loadFileAsString();
+        const auto copy = folder.getChildFile (song.getFileName());
+
+        const auto pts = parsePoints (text);
+        const bool positionOk = text.contains ("POSITION " + juce::String (pc.silenceSeconds(), 12));
+        check (r.wasOk() && rppFile == folder.getChildFile ("Project.RPP") && copy.getSize() == song.getSize()
+                   && text.contains ("<SOURCE MP3") && text.contains ("FILE 'My \"Song\".mp3' 1") && positionOk
+                   && pts.size() == eg.beats.size() + (size_t) eg.computeLayout().preRollBeats - 1,
+               "project folder with copied audio, MP3 source, item at the pre-count ("
+                   + juce::String (pc.silenceSeconds(), 3) + " s): " + (r.wasOk() ? juce::String ("ok") : r.getErrorMessage()));
+        dir.deleteRecursively();
+    }
+}
+
 /** Renders the playback engine offline and checks the metronome clicks land on the beats. */
 void testMetronome()
 {
@@ -912,8 +1128,38 @@ int dumpFile (const juce::File& file)
     return 0;
 }
 
+/** --reaper song outFolder : analyze a file with the app's defaults and export it as a
+    REAPER project folder (outFolder/<song name>/<song name>.RPP + a copy of the song). */
+int exportReaper (const juce::File& file, const juce::File& outFolder)
+{
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> r (fm.createReaderFor (file));
+    if (r == nullptr) { std::printf ("cannot read file\n"); return 1; }
+    juce::AudioBuffer<float> b ((int) r->numChannels, (int) r->lengthInSamples);
+    r->read (&b, 0, (int) r->lengthInSamples, 0, true, true);
+
+    auto res = BeatAnalyzer::analyze (b, r->sampleRate);
+    if (! res) return 1;
+
+    BeatGrid g;
+    g.beats = ops::process (*res, {});
+    g.downbeatOffset = ops::guessDownbeatOffset (g.beats, 4, *res);
+
+    const auto name = file.getFileNameWithoutExtension();
+    juce::File rpp;
+    const auto result = ReaperExporter::exportProject (g, {}, file, (double) r->lengthInSamples / r->sampleRate,
+                                                       outFolder.getChildFile (name), name, rpp);
+    std::printf ("%s: %s (%d beats)\n", result.wasOk() ? "wrote" : "failed",
+                 (result.wasOk() ? rpp.getFullPathName() : result.getErrorMessage()).toRawUTF8(), (int) g.beats.size());
+    return result.wasOk() ? 0 : 1;
+}
+
 int main (int argc, char** argv)
 {
+    if (argc == 4 && juce::String (argv[1]) == "--reaper")
+        return exportReaper (juce::File (argv[2]), juce::File (argv[3]));
+
     if (argc == 3 && juce::String (argv[1]) == "--dump")
         return dumpFile (juce::File (argv[2]));
 
@@ -956,6 +1202,9 @@ int main (int argc, char** argv)
     testMergeOffbeatPasses();
     testMergeDoubleTempoIntro();
     testMergeColdStart();
+    testBridgeQuietBreak();
+    testRingOutEnding();
+    testReaperProject();
 
     std::printf ("\n%s (%d failure%s)\n", failures == 0 ? "ALL PASSED" : "FAILURES", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;

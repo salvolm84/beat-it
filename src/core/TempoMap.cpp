@@ -198,6 +198,23 @@ GridLayout BeatGrid::computeLayout() const
     return layout;
 }
 
+std::vector<double> BeatGrid::fullBeatTimes (const GridLayout& layout) const
+{
+    std::vector<double> times;
+    if (beats.empty())
+        return times;
+
+    times.reserve (beats.size() + (size_t) layout.preRollBeats);
+    for (int k = 0; k < layout.preRollBeats; ++k)
+        times.push_back (beats[0] * k / layout.preRollBeats);
+    times.insert (times.end(), beats.begin(), beats.end());
+
+    if (layout.firstBeatSnappedToZero)
+        times[0] = 0.0;
+
+    return times;
+}
+
 std::pair<int, int> BeatGrid::barAndBeatOfDetected (int i, const GridLayout& layout) const
 {
     return layout.barAndBeat (i + layout.preRollBeats);
@@ -649,7 +666,38 @@ static std::vector<double> trimSilentRegions (const std::vector<double>& beats, 
         if (t >= soundStart - 0.3 * m && t <= soundEnd + 0.3 * m)
             out.push_back (t);
 
-    return out.size() >= 2 ? out : beats;
+    if (out.size() < 2)
+        return beats;
+
+    // A song that ends on a final hit rings out for a few seconds: the
+    // tracker keeps "finding" beats in the decay, at a drifting tempo. If
+    // every beat after the last strong one is much weaker than a typical
+    // beat, drop them. A fade-out is kept: there the beats get weaker
+    // gradually, so those just after the last strong beat are still close to
+    // typical strength.
+    if (out.size() >= 16)
+    {
+        std::vector<double> strength (out.size());
+        for (size_t i = 0; i < out.size(); ++i)
+            strength[i] = a.peakOdfNear (out[i], 0.05);
+
+        auto sorted = strength;
+        std::nth_element (sorted.begin(), sorted.begin() + (long) sorted.size() / 2, sorted.end());
+        const double median = sorted[sorted.size() / 2];
+
+        size_t lastStrong = out.size() - 1;
+        while (lastStrong > 0 && strength[lastStrong] < median)
+            --lastStrong;
+
+        double tailMax = 0.0;
+        for (size_t i = lastStrong + 1; i < out.size(); ++i)
+            tailMax = std::max (tailMax, strength[i]);
+
+        if (median > 0.0 && lastStrong + 1 < out.size() && lastStrong >= 1 && tailMax < 0.5 * median)
+            out.resize (lastStrong + 1);
+    }
+
+    return out;
 }
 
 std::vector<double> shiftHalfBeat (const std::vector<double>& beats)

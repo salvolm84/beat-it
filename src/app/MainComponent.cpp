@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "ReaperExporter.h"
 
 #include <cmath>
 
@@ -8,7 +9,7 @@ namespace
 {
     enum MenuIds
     {
-        menuOpen = 1, menuAnalyze, menuExportMidi, menuExportCsv, menuExportClick, menuPadFolder, menuAudioSettings,
+        menuOpen = 1, menuAnalyze, menuExportMidi, menuExportCsv, menuExportClick, menuExportReaper, menuPadFolder, menuAudioSettings,
         menuUndo = 100, menuRedo, menuDeleteBeat, menuAddBeatAtPlayhead, menuDoubleTempo, menuHalveTempo, menuAutoDownbeat,
         menuPlay = 200, menuToStart, menuMetronome, menuLoop, menuFollow,
         menuZoomIn = 300, menuZoomOut, menuZoomFit,
@@ -437,12 +438,15 @@ MainComponent::MainComponent()
     padFolderButton.onClick = [this] { padAudioFolder(); };
     padFolderButton.setTooltip ("Prepend the pre-count silence to every audio file in a folder (not sub-folders). "
                                 "Padded WAV copies go in a new sub-folder; the originals are not changed.");
+    exportReaperButton.onClick = [this] { exportReaperProject(); };
+    exportReaperButton.setTooltip ("Create a REAPER project folder: the song on a track (copied next to the project) "
+                                   "and a tempo envelope with one point per beat");
     exportClickButton.onClick = [this] { exportMetronomeAudio(); };
     exportClickButton.setTooltip ("Export the metronome alone as a WAV file, same length and sample rate as the song, "
                                   "to place at 0:00 in the DAW (Cmd+Option+E)");
 
     for (auto* c : std::initializer_list<juce::Component*> { &ppqLabel, &ppqBox, &clickTrackToggle, &markersToggle,
-                                                              &exportMidiButton, &exportCsvButton, &exportClickButton,
+                                                              &exportMidiButton, &exportCsvButton, &exportClickButton, &exportReaperButton,
                                                               &preCountLabel, &preCountBox, &preCountInfoLabel, &padFolderButton })
         addSide (*c);
 
@@ -842,6 +846,7 @@ void MainComponent::layoutSidePanel()
         r.removeFromRight (6);
         exportClickButton.setBounds (r);
     }
+    exportReaperButton.setBounds (row (28));
     padFolderButton.setBounds (row (28));
     endSection();
 
@@ -1536,6 +1541,101 @@ void MainComponent::exportMetronomeAudio()
     });
 }
 
+void MainComponent::exportReaperProject()
+{
+    if (grid.isEmpty() || audioBuffer == nullptr)
+    {
+        setStatus ("Nothing to export yet - open and analyze a song first.", true);
+        return;
+    }
+
+    // The chosen name becomes a folder holding <name>.RPP and a copy of the song,
+    // like REAPER's own "create subdirectory for project".
+    const auto songName = currentFile.getFileNameWithoutExtension();
+    chooser = std::make_unique<juce::FileChooser> ("Export Reaper project (a folder with the project and the song is created)",
+                                                   currentFile.getParentDirectory().getChildFile (songName + ".RPP"), "*.RPP;*.rpp");
+    chooser->launchAsync (juce::FileBrowserComponent::saveMode, [this] (const juce::FileChooser& fc)
+    {
+        const auto f = fc.getResult();
+        if (f == juce::File() || grid.isEmpty() || audioBuffer == nullptr)
+            return;
+
+        const auto name = juce::File::createLegalFileName (f.getFileNameWithoutExtension());
+        if (name.isEmpty())
+            return;
+
+        // don't nest when the chosen location already is the project's folder
+        const auto parent = f.getParentDirectory();
+        const auto folder = parent.getFileName() == name ? parent : parent.getChildFile (name);
+        const auto rpp = folder.getChildFile (name + ".RPP");
+
+        if (! rpp.existsAsFile())
+        {
+            writeReaperProject (folder, name);
+            return;
+        }
+
+        juce::Component::SafePointer<MainComponent> safe (this);
+        juce::AlertWindow::showAsync (juce::MessageBoxOptions()
+                                          .withIconType (juce::MessageBoxIconType::WarningIcon)
+                                          .withTitle ("Replace the Reaper project?")
+                                          .withMessage (rpp.getFullPathName() + " already exists. Replace it (and the copy of "
+                                                        + currentFile.getFileName() + " next to it)?")
+                                          .withButton ("Replace")
+                                          .withButton ("Cancel")
+                                          .withAssociatedComponent (this),
+                                      [safe, folder, name] (int button)
+                                      {
+                                          if (safe != nullptr && button == 1)
+                                              safe->writeReaperProject (folder, name);
+                                      });
+    });
+}
+
+void MainComponent::writeReaperProject (const juce::File& folder, const juce::String& name)
+{
+    if (grid.isEmpty() || audioBuffer == nullptr)
+        return;
+
+    const auto pc = currentPreCount();
+    const auto eg = ops::applyPreCount (grid, pc);
+    juce::File rpp;
+    const auto result = ReaperExporter::exportProject (eg, pc, currentFile, songDuration(), folder, name, rpp);
+    if (result.failed())
+    {
+        setStatus (result.getErrorMessage(), true);
+        return;
+    }
+
+    setStatus ("Exported Reaper project " + rpp.getFileName());
+
+    const auto gridLayout = eg.computeLayout();
+    juce::String msg;
+    msg << "Created the folder \"" << folder.getFileName() << "\" with " << rpp.getFileName() << " and a copy of "
+        << currentFile.getFileName() << ".\n\n"
+        << "The tempo envelope has one point per beat (" << (int) ReaperExporter::tempoPoints (eg).size() << " points, "
+        << juce::String (grid.averageBpm(), 2) << " BPM average, " << grid.beatsPerBar << "/" << grid.denominator << "). "
+        << "The song's track uses the Time timebase, so it is never stretched.\n";
+    if (pc.isActive())
+        msg << "The song starts after a " << pc.beats << "-beat pre-count (" << juce::String (pc.silenceSeconds(), 3) << " s).\n";
+    if (gridLayout.pickupBeats > 0)
+        msg << "Bar 1 is a " << gridLayout.pickupBeats << "/" << grid.denominator << " pickup bar so that bar 2 starts on the downbeat.\n";
+
+    juce::AlertWindow::showAsync (juce::MessageBoxOptions()
+                                      .withIconType (juce::MessageBoxIconType::InfoIcon)
+                                      .withTitle ("Reaper project exported")
+                                      .withMessage (msg)
+                                      .withButton ("Open in Reaper")
+                                      .withButton ("Show in Finder")
+                                      .withButton ("OK")
+                                      .withAssociatedComponent (this),
+                                  [rpp] (int button)
+                                  {
+                                      if (button == 1) rpp.startAsProcess();
+                                      else if (button == 2) rpp.revealToUser();
+                                  });
+}
+
 void MainComponent::padAudioFolder()
 {
     const auto pc = currentPreCount();
@@ -1827,6 +1927,7 @@ void MainComponent::updateControlStates()
     exportMidiButton.setEnabled (hasGrid && ! busy);
     exportCsvButton.setEnabled (hasGrid && ! busy);
     exportClickButton.setEnabled (hasGrid && hasAudio && ! busy);
+    exportReaperButton.setEnabled (hasGrid && hasAudio && ! busy);
     padFolderButton.setEnabled (hasGrid && currentPreCount().isActive() && ! busy);
 
     for (auto* b : { &downbeatPrevButton, &downbeatNextButton, &doubleButton, &halveButton })
@@ -1945,6 +2046,7 @@ juce::PopupMenu MainComponent::getMenuForIndex (int index, const juce::String&)
             item (menuExportMidi, "Export MIDI tempo map...", "Cmd+E", hasGrid);
             item (menuExportCsv, "Export beats as CSV...", "Cmd+Shift+E", hasGrid);
             item (menuExportClick, "Export metronome audio...", "Cmd+Option+E", hasGrid && hasAudio);
+            item (menuExportReaper, "Export Reaper project...", {}, hasGrid && hasAudio && ! busy);
             item (menuPadFolder, "Pad audio folder with pre-count...", {}, hasGrid && currentPreCount().isActive() && ! busy);
             m.addSeparator();
             item (menuAudioSettings, "Audio settings...", {});
@@ -2001,6 +2103,7 @@ void MainComponent::menuItemSelected (int id, int)
         case menuExportMidi:        exportMidi(); break;
         case menuExportCsv:         exportCsv(); break;
         case menuExportClick:       exportMetronomeAudio(); break;
+        case menuExportReaper:      exportReaperProject(); break;
         case menuPadFolder:         padAudioFolder(); break;
         case menuAudioSettings:     showAudioSettings(); break;
         case menuUndo:              undo(); break;
@@ -2078,6 +2181,7 @@ void MainComponent::showExportMenu()
     item (1, "MIDI tempo map...", hasGrid && ! busy, "\xe2\x8c\x98" "E");
     item (2, "Metronome audio (WAV)...", hasGrid && hasAudio && ! busy, "\xe2\x8c\xa5\xe2\x8c\x98" "E");
     item (3, "Beats as CSV...", hasGrid && ! busy, "\xe2\x87\xa7\xe2\x8c\x98" "E");
+    item (5, "Reaper project (song + tempo map)...", hasGrid && hasAudio && ! busy, "");
     m.addSeparator();
     item (4, "Pad audio folder with pre-count...", hasGrid && pc.isActive() && ! busy, "");
 
@@ -2092,6 +2196,7 @@ void MainComponent::showExportMenu()
             case 2: safe->exportMetronomeAudio(); break;
             case 3: safe->exportCsv(); break;
             case 4: safe->padAudioFolder(); break;
+            case 5: safe->exportReaperProject(); break;
             default: break;
         }
     });

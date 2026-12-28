@@ -350,6 +350,128 @@ std::vector<double> BeatAnalyzer::mergePasses (const std::vector<double>& fwd, c
 }
 
 //==============================================================================
+std::vector<double> BeatAnalyzer::bridgeWeakSections (const std::vector<double>& beats, const AnalysisResult& a)
+{
+    const int n = (int) beats.size();
+    if (n < 16 || a.odf.empty())
+        return beats;
+
+    // onset strength near each beat, and where that onset is: raw tracker
+    // beats are often 40-60 ms off, so a beat's onset is searched within
+    // +-anchorWindow and runs are measured between onsets, not tracker beats
+    const int numOdf = (int) a.odf.size();
+    std::vector<double> strength ((size_t) n), onsetTime ((size_t) n);
+    for (int i = 0; i < n; ++i)
+    {
+        const double t = beats[(size_t) i];
+        const int lo = std::max (0, (int) std::floor ((t - anchorWindow - a.odfTimeOffset) / a.odfHop));
+        const int hi = std::min (numOdf - 1, (int) std::ceil ((t + anchorWindow - a.odfTimeOffset) / a.odfHop));
+        int best = -1;
+        for (int k = lo; k <= hi; ++k)
+            if (best < 0 || a.odf[(size_t) k] > a.odf[(size_t) best])
+                best = k;
+        strength[(size_t) i] = best >= 0 ? a.odf[(size_t) best] : 0.0;
+        onsetTime[(size_t) i] = best >= 0 ? a.odfTimeOffset + best * a.odfHop : t;
+    }
+
+    auto sorted = strength;
+    std::nth_element (sorted.begin(), sorted.begin() + n / 2, sorted.end());
+    const double median = sorted[(size_t) n / 2];
+    if (median <= 0.0)
+        return beats;
+
+    std::vector<bool> strong ((size_t) n);
+    for (int i = 0; i < n; ++i)
+        strong[(size_t) i] = strength[(size_t) i] >= strongFraction * median;
+
+    // tempo of the confident neighbourhood: median interval between adjacent
+    // strong beats, the nearest ones going away from `from` in direction dir
+    auto contextPeriod = [&] (int from, int dir)
+    {
+        std::vector<double> d;
+        for (int k = from; k >= 0 && k + 1 < n && (int) d.size() < contextIntervals; k += dir)
+        {
+            if (std::abs (beats[(size_t) k] - beats[(size_t) from]) > contextSeconds)
+                break;
+            if (strong[(size_t) k] && strong[(size_t) k + 1])
+                d.push_back (beats[(size_t) k + 1] - beats[(size_t) k]);
+        }
+        if ((int) d.size() < contextIntervals / 2)
+            return 0.0;
+        std::nth_element (d.begin(), d.begin() + (long) d.size() / 2, d.end());
+        return d[d.size() / 2];
+    };
+
+    std::vector<double> t = beats;   // anchors of bridged runs move onto their onsets
+    std::vector<double> out;
+    out.reserve ((size_t) n + 8);
+
+    int i = 0;
+    while (i < n)
+    {
+        out.push_back (t[(size_t) i]);
+
+        int j = i + 1;
+        while (j < n && ! strong[(size_t) j]) ++j;
+
+        const int kCur = j - i;
+        bool bridge = false;
+        int kAlt = 0;
+        double span = 0.0;
+
+        // a run of at least 3 weak beats between strong beats i and j
+        if (strong[(size_t) i] && j < n && kCur >= 4 && kCur <= maxBridgeBeats)
+        {
+            const double before = contextPeriod (i - 1, -1);
+            const double after = contextPeriod (j, +1);
+            const double period = std::sqrt (before * after);
+            span = onsetTime[(size_t) j] - onsetTime[(size_t) i];
+            kAlt = period > 0.0 ? (int) std::lround (span / period) : 0;
+
+            // only when the tempo is the same on both sides (a real tempo
+            // change inside the run is left alone) and the steady-tempo count
+            // fits the run clearly better than the tracker's count
+            if (before > 0.0 && after > 0.0 && std::abs (std::log (before / after)) < maxContextMismatch
+                && kAlt >= 2 && kAlt != kCur)
+            {
+                const double errAlt = std::abs (std::log (span / kAlt / period));
+                const double errCur = std::abs (std::log (span / kCur / period));
+                bridge = errAlt < maxBridgeError && errCur > 2.0 * errAlt;
+            }
+
+            // and the even beats must sit on the run's (soft) onsets at least
+            // as well as the tracker's beats do
+            if (bridge)
+            {
+                double fitCur = 0.0, fitAlt = 0.0;
+                for (int k = i + 1; k < j; ++k)
+                    fitCur += a.peakOdfNear (beats[(size_t) k], 0.035);
+                for (int k = 1; k < kAlt; ++k)
+                    fitAlt += a.peakOdfNear (onsetTime[(size_t) i] + span * k / kAlt, 0.035);
+                bridge = fitAlt / (kAlt - 1) >= fitCur / (kCur - 1);
+            }
+        }
+
+        if (bridge)
+        {
+            out.back() = onsetTime[(size_t) i];
+            for (int k = 1; k < kAlt; ++k)
+                out.push_back (onsetTime[(size_t) i] + span * k / kAlt);
+            t[(size_t) j] = onsetTime[(size_t) j];
+        }
+        else
+        {
+            for (int k = i + 1; k < j && k < n; ++k)
+                out.push_back (t[(size_t) k]);
+        }
+
+        i = j;
+    }
+
+    return out;
+}
+
+//==============================================================================
 std::vector<double> BeatAnalyzer::prepareMono (const juce::AudioBuffer<float>& audio, double sampleRate)
 {
     const int numSamples = audio.getNumSamples();
@@ -471,7 +593,7 @@ std::optional<AnalysisResult> BeatAnalyzer::analyze (const juce::AudioBuffer<flo
     if (c.cancelled)
         return std::nullopt;
 
-    result.rawBeats = mergePasses (forward, backward, result);
+    result.rawBeats = bridgeWeakSections (mergePasses (forward, backward, result), result);
     result.forwardBeats = std::move (forward);
     result.backwardBeats = std::move (backward);
 

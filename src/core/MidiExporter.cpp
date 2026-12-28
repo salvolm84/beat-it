@@ -20,14 +20,7 @@ juce::MidiFile MidiExporter::build (const BeatGrid& grid, const MidiExportOption
     const double quartersPerBeat = 4.0 / den;
 
     // ---- full beat list: virtual pre-roll beats + detected beats
-    std::vector<double> times;
-    times.reserve (grid.beats.size() + (size_t) layout.preRollBeats);
-    for (int k = 0; k < layout.preRollBeats; ++k)
-        times.push_back (grid.beats[0] * k / layout.preRollBeats);
-    times.insert (times.end(), grid.beats.begin(), grid.beats.end());
-
-    if (layout.firstBeatSnappedToZero)
-        times[0] = 0.0;
+    const auto times = grid.fullBeatTimes (layout);
 
     auto tickOf = [&] (size_t fullIndex) { return (double) juce::roundToInt ((double) fullIndex * ticksPerBeat); };
 

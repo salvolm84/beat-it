@@ -144,6 +144,8 @@ private:
     void exportMidi();
     void exportCsv();
     void exportMetronomeAudio();
+    void exportReaperProject();
+    void writeReaperProject (const juce::File& folder, const juce::String& name);
     void padAudioFolder();
     void startPadding (juce::Array<juce::File> sources, juce::File destFolder, beatit::PreCount preCount);
     beatit::PreCount currentPreCount() const   { return preCount; }
@@ -280,6 +282,7 @@ private:
     juce::ToggleButton clickTrackToggle { "Include click note track" }, markersToggle { "Include bar markers" };
     juce::TextButton exportMidiButton { "Export MIDI tempo map..." }, exportCsvButton { "CSV..." },
                      exportClickButton { "Metronome WAV..." },
+                     exportReaperButton { "Reaper project..." },
                      padFolderButton { "Pad audio folder with pre-count..." };
 
     // status bar
