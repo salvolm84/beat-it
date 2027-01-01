@@ -1,0 +1,116 @@
+-- The C compiler identification is AppleClang 17.0.0.17000404
+-- The CXX compiler identification is AppleClang 17.0.0.17000404
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Populating juce
+-- Configuring done (0.0s)
+-- Generating done (0.0s)
+-- Build files have been written to: /private/tmp/claude-501/s/769029192512/scratchpad/beat-it/build/_deps/juce-subbuild
+[ 11%] Creating directories for 'juce-populate'
+[ 22%] Performing download step (download, verify and extract) for 'juce-populate'
+-- Downloading...
+   dst='/private/tmp/claude-501/s/769029192512/scratchpad/beat-it/build/_deps/juce-subbuild/juce-populate-prefix/src/8.0.15.tar.gz'
+   timeout='none'
+   inactivity timeout='none'
+-- Using src='https://github.com/juce-framework/JUCE/archive/refs/tags/8.0.15.tar.gz'
+-- Downloading... done
+-- extracting...
+     src='/private/tmp/claude-501/s/769029192512/scratchpad/beat-it/build/_deps/juce-subbuild/juce-populate-prefix/src/8.0.15.tar.gz'
+     dst='/private/tmp/claude-501/s/769029192512/scratchpad/beat-it/build/_deps/juce-src'
+-- extracting... [tar xf]
+-- extracting... [analysis]
+-- extracting... [rename]
+-- extracting... [clean up]
+-- extracting... done
+[ 33%] No update step for 'juce-populate'
+[ 44%] No patch step for 'juce-populate'
+[ 55%] No configure step for 'juce-populate'
+[ 66%] No build step for 'juce-populate'
+[ 77%] No install step for 'juce-populate'
+[ 88%] No test step for 'juce-populate'
+[100%] Completed 'juce-populate'
+[100%] Built target juce-populate
+-- Configuring juceaide
+-- Building juceaide
+-- Exporting juceaide
+-- Testing juceaide
+-- Finished setting up juceaide
+-- Populating libsamplerate
+-- Configuring done (0.0s)
+-- Generating done (0.0s)
+-- Build files have been written to: /private/tmp/claude-501/s/769029192512/scratchpad/beat-it/build/_deps/libsamplerate-subbuild
+[ 11%] Creating directories for 'libsamplerate-populate'
+[ 22%] Performing download step (git clone) for 'libsamplerate-populate'
+Cloning into 'libsamplerate-src'...
+HEAD is now at c96f5e3 Release 0.2.2
+[ 33%] Performing update step for 'libsamplerate-populate'
+-- Already at requested tag: 0.2.2
+[ 44%] No patch step for 'libsamplerate-populate'
+[ 55%] No configure step for 'libsamplerate-populate'
+[ 66%] No build step for 'libsamplerate-populate'
+[ 77%] No install step for 'libsamplerate-populate'
+[ 88%] No test step for 'libsamplerate-populate'
+[100%] Completed 'libsamplerate-populate'
+[100%] Built target libsamplerate-populate
+CMake Warning (deprecated) at build/_deps/libsamplerate-src/CMakeLists.txt:1 (cmake_minimum_required):
+  Compatibility with CMake < 3.10 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value.  Or, use the <min>...<max> syntax
+  to tell CMake that the project requires at least <min> but has been updated
+  to work with policies introduced by <max> or earlier.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+CMake Warning (deprecated) at build/_deps/libsamplerate-src/CMakeLists.txt:16 (cmake_policy):
+  The OLD behavior for policy CMP0091 will be removed from a future version
+  of CMake.
+
+  The cmake-policies(7) manual explains that the OLD behaviors of all
+  policies are deprecated and that a policy should be set to OLD only under
+  specific short-term circumstances.  Projects should be ported to the NEW
+  behavior and not rely on setting a policy to OLD.
+This warning is for project developers.  Use -Wno-author or -Wno-deprecated
+to suppress it.
+
+-- Looking for stdbool.h
+-- Looking for stdbool.h - found
+-- Looking for unistd.h
+-- Looking for unistd.h - found
+-- Could NOT find PkgConfig (missing: PKG_CONFIG_EXECUTABLE) 
+-- Checking processor clipping capabilities...
+-- Performing Test CPU_CLIPS_POSITIVE
+-- Performing Test CPU_CLIPS_POSITIVE - Failed
+-- Performing Test CPU_CLIPS_NEGATIVE
+-- Performing Test CPU_CLIPS_NEGATIVE - Failed
+-- Checking processor clipping capabilities... none
+-- Performing Test HAVE_VISIBILITY
+-- Performing Test HAVE_VISIBILITY - Success
+-- Populating btrack
+-- Configuring done (0.0s)
+-- Generating done (0.0s)
+-- Build files have been written to: /private/tmp/claude-501/s/769029192512/scratchpad/beat-it/build/_deps/btrack-subbuild
+[ 11%] Creating directories for 'btrack-populate'
+[ 22%] Performing download step (git clone) for 'btrack-populate'
+Cloning into 'btrack-src'...
+HEAD is now at 9d61276 Update README.md
+[ 33%] Performing update step for 'btrack-populate'
+-- Already at requested ref: 9d6127618a5679e9caa74c594b88f1d74f0e035f
+[ 44%] No patch step for 'btrack-populate'
+[ 55%] No configure step for 'btrack-populate'
+[ 66%] No build step for 'btrack-populate'
+[ 77%] No install step for 'btrack-populate'
+[ 88%] No test step for 'btrack-populate'
+[100%] Completed 'btrack-populate'
+[100%] Built target btrack-populate
+-- Configuring done (25.1s)
+-- Generating done (0.0s)
+-- Build files have been written to: /private/tmp/claude-501/s/769029192512/scratchpad/beat-it/build

@@ -13,17 +13,22 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 endif()
 
-option(BEATIT_BUILD_APP   "Build the GUI app" ON)
-option(BEATIT_BUILD_TESTS "Build the headless analyzer test" ON)
+# Used from another project (FetchContent / add_subdirectory), only the analysis
+# core is wanted: the app and the test are off unless asked for.
+option(BEATIT_BUILD_APP   "Build the GUI app" ${PROJECT_IS_TOP_LEVEL})
+option(BEATIT_BUILD_TESTS "Build the headless analyzer test" ${PROJECT_IS_TOP_LEVEL})
 
 include(FetchContent)
 set(FETCHCONTENT_QUIET OFF)
 
 # ---------------------------------------------------------------- JUCE
-FetchContent_Declare(JUCE
-    URL https://github.com/juce-framework/JUCE/archive/refs/tags/8.0.15.tar.gz
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
-FetchContent_MakeAvailable(JUCE)
+# A parent project that already has JUCE keeps its own.
+if(NOT TARGET juce::juce_core)
+    FetchContent_Declare(JUCE
+        URL https://github.com/juce-framework/JUCE/archive/refs/tags/8.0.15.tar.gz
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+    FetchContent_MakeAvailable(JUCE)
+endif()
 
 # ------------------------------------------------------ libsamplerate
 set(LIBSAMPLERATE_EXAMPLES OFF CACHE BOOL "" FORCE)
@@ -52,22 +57,30 @@ add_library(btrack STATIC
     ${btrack_SOURCE_DIR}/src/BTrack.cpp
     ${btrack_SOURCE_DIR}/src/OnsetDetectionFunction.cpp
     ${btrack_SOURCE_DIR}/libs/kiss_fft130/kiss_fft.c)
-target_include_directories(btrack PUBLIC
+target_include_directories(btrack SYSTEM PUBLIC
     ${btrack_SOURCE_DIR}/src
     ${btrack_SOURCE_DIR}/libs/kiss_fft130)
 target_compile_definitions(btrack PUBLIC USE_KISS_FFT)
 target_link_libraries(btrack PUBLIC samplerate)
 target_compile_options(btrack PRIVATE -w)
+# Linkable into plug-ins and other shared libraries too.
+set_target_properties(btrack samplerate PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # ------------------------------------------- analysis core (no GUI deps)
-# Compiled directly into each target (JUCE modules are INTERFACE libraries,
-# so wrapping them in a static lib would duplicate module code).
-set(BEATIT_CORE_SOURCES
-    src/core/BeatAnalyzer.cpp
-    src/core/TempoMap.cpp
-    src/core/MidiExporter.cpp
-    src/core/ReaperExporter.cpp
-    src/core/AudioPadder.cpp)
+# An INTERFACE library: its sources are compiled into each target that links
+# it, with that target's JUCE (JUCE modules are INTERFACE libraries, so wrapping
+# them in a static lib would duplicate module code). Other projects use it as
+# beatit::core; the target must also link juce_audio_basics and juce_audio_formats.
+add_library(beatit_core INTERFACE)
+add_library(beatit::core ALIAS beatit_core)
+target_sources(beatit_core INTERFACE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core/BeatAnalyzer.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core/TempoMap.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core/MidiExporter.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core/ReaperExporter.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/core/AudioPadder.cpp)
+target_include_directories(beatit_core INTERFACE ${CMAKE_CURRENT_SOURCE_DIR}/src/core)
+target_link_libraries(beatit_core INTERFACE btrack)
 
 set(BEATIT_COMMON_DEFS
     JUCE_WEB_BROWSER=0
@@ -89,7 +102,6 @@ juce_add_gui_app(BeatIt
     NEEDS_WEB_BROWSER FALSE)
 
 target_sources(BeatIt PRIVATE
-    ${BEATIT_CORE_SOURCES}
     src/app/Main.cpp
     src/app/MainComponent.cpp
     src/app/AudioEngine.cpp
@@ -104,13 +116,13 @@ add_custom_command(TARGET BeatIt POST_BUILD
             "$<TARGET_BUNDLE_CONTENT_DIR:BeatIt>/Resources/AppIcon.icns"
     COMMENT "Installing full-size app icon")
 
-target_include_directories(BeatIt PRIVATE src/app src/core)
+target_include_directories(BeatIt PRIVATE src/app)
 target_compile_definitions(BeatIt PRIVATE ${BEATIT_COMMON_DEFS}
     JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:BeatIt,JUCE_PRODUCT_NAME>"
     JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:BeatIt,JUCE_VERSION>")
 
 target_link_libraries(BeatIt PRIVATE
-    btrack
+    beatit::core
     juce::juce_gui_extra
     juce::juce_audio_utils
     juce::juce_audio_devices
@@ -123,11 +135,11 @@ endif()
 # ---------------------------------------------------------------- Test
 if(BEATIT_BUILD_TESTS)
     juce_add_console_app(BeatItTest PRODUCT_NAME "BeatItTest")
-    target_sources(BeatItTest PRIVATE ${BEATIT_CORE_SOURCES} src/app/AudioEngine.cpp tests/AnalyzerTest.cpp)
-    target_include_directories(BeatItTest PRIVATE src/core src/app)
+    target_sources(BeatItTest PRIVATE src/app/AudioEngine.cpp tests/AnalyzerTest.cpp)
+    target_include_directories(BeatItTest PRIVATE src/app)
     target_compile_definitions(BeatItTest PRIVATE ${BEATIT_COMMON_DEFS})
     target_link_libraries(BeatItTest PRIVATE
-        btrack
+        beatit::core
         juce::juce_audio_basics
         juce::juce_audio_formats
         juce::juce_recommended_config_flags)
